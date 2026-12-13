@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+zap-out/
+server.log
+security_v*.log

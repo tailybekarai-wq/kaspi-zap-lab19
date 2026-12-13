@@ -1,0 +1,83 @@
+# DevSecOps: әр push / pull request кезінде функционалдық тестілер + OWASP ZAP (DAST) қауіпсіздік сканері.
+# Сайт GitHub серверінде (runner) localhost-та іске қосылады — сырттағы ешбір сайт сканерленбейді.
+name: DevSecOps - ZAP security scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"          # әр дүйсенбі 03:17 UTC — жоспарлы сканерлеу
+
+permissions:
+  contents: read
+  security-events: write          # SARIF → Security → Code scanning
+  actions: read
+
+concurrency:
+  group: zap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 1. Функционалдық тестілер
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Синтаксисті тексеру
+        run: python -m py_compile app/*.py ci/*.py
+      - name: Smoke тестілер
+        run: python -m unittest discover -s tests -v
+
+  zap:
+    name: 2. OWASP ZAP (DAST) + қауіпсіздік қақпасы
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Сайтты іске қосу (localhost:8095)
+        run: |
+          VER=$(cat app/version.txt | tr -d '[:space:]')
+          FLAG=""; [ "$VER" = "v1" ] && FLAG="--v1"
+          nohup python app/kaspi_secure_server.py $FLAG --host 0.0.0.0 --port 8095 > server.log 2>&1 &
+          for i in $(seq 30); do curl -sf http://localhost:8095/login > /dev/null && break; sleep 1; done
+          curl -sI http://localhost:8095/login | head -5
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+      - name: ZAP Automation Framework (spider + passive + active scan)
+        run: |
+          mkdir -p zap-out && chmod 777 zap-out
+          sed "s#__TARGET__#http://localhost:8095#g; s#__OUT__#/zap/wrk#g" .zap/plan.yaml > zap-out/plan.yaml
+          docker run --rm --network host -v "$PWD/zap-out:/zap/wrk:rw" zaproxy/zap-stable \
+            zap.sh -cmd -notel -autorun /zap/wrk/plan.yaml
+      - name: Қауіпсіздік қақпасы (High = 0)
+        id: gate
+        env:
+          MAX_HIGH: "0"
+        run: python ci/zap_gate.py zap-out/zap-report.json zap-out
+      - name: Есептерді сақтау (artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report-${{ env.APP_VERSION }}
+          path: |
+            zap-out/zap-report.html
+            zap-out/zap-report.json
+            zap-out/zap-report.md
+            zap-out/zap.sarif.json
+            zap-out/gate.json
+            server.log
+      - name: SARIF → GitHub Security (Code scanning)
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: zap-out/zap.sarif.json
+          category: owasp-zap

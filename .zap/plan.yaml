@@ -1,0 +1,85 @@
+# OWASP ZAP Automation Framework жоспары — Kaspi Demo Secure (оқу сайты, тек localhost)
+# __TARGET__ және __OUT__ орнына іске қосар алдында нақты мән қойылады (sed / lab19.py)
+env:
+  contexts:
+    - name: kaspi
+      urls: ["__TARGET__"]
+      includePaths: ["__TARGET__.*"]
+      excludePaths: [".*/logout.*", ".*/api/reset.*"]
+      authentication:
+        method: form
+        parameters:
+          loginPageUrl: "__TARGET__/login"
+          loginRequestUrl: "__TARGET__/login"
+          loginRequestBody: "phone={%username%}&password={%password%}"
+        verification:
+          method: poll
+          pollUrl: "__TARGET__/dashboard"
+          pollFrequency: 60
+          pollUnits: requests
+          loggedInRegex: "Kaspi Gold"
+          loggedOutRegex: "<h2>Кіру</h2>"
+      sessionManagement:
+        method: cookie
+      users:
+        - name: aray
+          credentials:
+            username: "+77011111111"
+            password: "Aray2026"
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+jobs:
+  - type: alertFilter          # талдаудан кейін расталған жалған оң нәтиже (false positive) — себебі есепте
+    alertFilters:
+      - ruleId: 6              # Path Traversal: /statement?id= тек санды қабылдайды (v2 400 қайтарады), файл оқылмайды
+        newRisk: "False Positive"
+        url: "__TARGET__/statement.*"
+        urlRegex: true
+  - type: requestor            # бастапқы беттер (кіргеннен кейінгі)
+    parameters:
+      user: aray
+    requests:
+      - url: "__TARGET__/dashboard"
+      - url: "__TARGET__/search?q=Kaspi"
+      - url: "__TARGET__/statement?id=1"
+      - url: "__TARGET__/api/avatar?url=https://cdn.kaspi-demo.kz/a.png"
+  - type: spider
+    parameters:
+      context: kaspi
+      user: aray
+      maxDuration: 1
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+  - type: activeScan
+    parameters:
+      context: kaspi
+      user: aray
+      maxScanDurationInMins: 4
+      threadPerHost: 4
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 1
+  - type: report
+    parameters:
+      template: traditional-html
+      reportDir: "__OUT__"
+      reportFile: zap-report.html
+      reportTitle: "Kaspi Demo Secure - ZAP DevSecOps"
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: "__OUT__"
+      reportFile: zap-report.json
+  - type: report
+    parameters:
+      template: traditional-md
+      reportDir: "__OUT__"
+      reportFile: zap-report.md
+  - type: report
+    parameters:
+      template: sarif-json
+      reportDir: "__OUT__"
+      reportFile: zap.sarif
